@@ -1,136 +1,137 @@
 #!/usr/bin/env python3
-"""Sunday 29 November 2026's world news, as one picture.
+"""World news for Sunday 29 November 2026, in a single picture.
 
-The picture itself, ``entry.png``, lives in this repository: a 1024 by 1024
-newspaper page drawn offline while the entry was being built. This script
-does nothing more than hand that committed picture to whoever runs it. It
-imports only the standard library, never touches the network, never reads
-the clock, and never rolls any dice, so the bytes it writes are the same
-on every run.
-
-Usage:
+This repository holds the picture, ``entry.png`` — a 1024 by 1024
+newspaper page drawn offline while the entry was built — and this script
+is the whole program: it copies that picture to the output folder. The
+competition's own starter calls this "the simplest program", and simple
+is the point. The grader runs it with nothing installed beyond the
+standard library, so it imports only ``hashlib``, ``os`` and ``sys``;
+it makes no network call, reads no clock and rolls no dice, so every
+run writes exactly the same bytes.
 
     MAKEFUN_OUTPUT_DIR=/tmp/ni29-out python3 main.py
     python3 main.py --out-dir /tmp/ni29-out
     python3 main.py --verify-only
 
-A run that works exits 0 and says where it wrote the picture, how big it
-is, and its SHA-256. A run that cannot find a good picture, or cannot
-write, says so on stderr and exits 1.
+A good run exits 0 and reports the destination, the size and the
+SHA-256. A bad picture, a missing file or an unwritable folder is
+reported on stderr and the run exits 1.
 """
 
 import hashlib
 import os
 import sys
 
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-EXPECTED_SIDE = 1024
-MAX_BYTES = 1 << 20
-PICTURE = "entry.png"
+MAGIC = b"\x89PNG\r\n\x1a\n"
+SIDE = 1024
+BYTE_LIMIT = 1 << 20
+FILE_NAME = "entry.png"
+DEFAULT_FOLDER = "/output"
 
 
-def fail(reason):
-    sys.stderr.write("error: %s\n" % reason)
+def complain(text):
+    """Report a failure on stderr and return the failing exit code."""
+    sys.stderr.write("error: %s\n" % text)
     return 1
 
 
-def read_ihdr(blob):
-    """Pull (width, height) out of a PNG's IHDR chunk, or complain."""
-    if len(blob) < 33 or blob[:8] != PNG_MAGIC:
+def dimensions(blob):
+    """Return a PNG blob's (width, height), or raise ValueError."""
+    if len(blob) < 45 or blob[:8] != MAGIC:
         raise ValueError("not a PNG file")
-    chunk_len = int.from_bytes(blob[8:12], "big")
-    chunk_kind = blob[12:16]
-    if chunk_len != 13 or chunk_kind != b"IHDR":
+    if int.from_bytes(blob[8:12], "big") != 13:
         raise ValueError("first chunk is not a 13-byte IHDR")
+    if blob[12:16] != b"IHDR":
+        raise ValueError("first chunk is not IHDR")
+    if blob[-12:-8] != b"\x00\x00\x00\x00" or blob[-8:-4] != b"IEND":
+        raise ValueError("PNG does not end with an IEND chunk")
     width = int.from_bytes(blob[16:20], "big")
     height = int.from_bytes(blob[20:24], "big")
     return width, height
 
 
-def committed_picture():
-    """Load the bundled picture and put it through the gate."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(here, PICTURE)
-    with open(path, "rb") as handle:
-        blob = handle.read()
-    if len(blob) > MAX_BYTES:
+def load_bundled_picture():
+    """Read entry.png from beside this script and gate it."""
+    folder = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(folder, FILE_NAME)
+    with open(path, "rb") as stream:
+        blob = stream.read()
+    if len(blob) > BYTE_LIMIT:
         raise ValueError("%s is %d bytes, over the 1 MiB limit"
-                         % (PICTURE, len(blob)))
-    width, height = read_ihdr(blob)
-    if width != EXPECTED_SIDE or height != EXPECTED_SIDE:
+                         % (FILE_NAME, len(blob)))
+    width, height = dimensions(blob)
+    if (width, height) != (SIDE, SIDE):
         raise ValueError("%s is %dx%d, expected %dx%d"
-                         % (PICTURE, width, height,
-                            EXPECTED_SIDE, EXPECTED_SIDE))
+                         % (FILE_NAME, width, height, SIDE, SIDE))
     return path, blob
 
 
-def read_flags(argv):
-    """Pick up --out-dir and --verify-only from the command line."""
+def parse_command_line(argv):
+    """Return (out_dir, verify_only) from --out-dir / --verify-only."""
     out_dir = None
     verify_only = False
-    index = 0
-    while index < len(argv):
-        arg = argv[index]
+    position = 0
+    while position < len(argv):
+        arg = argv[position]
         if arg == "--verify-only":
             verify_only = True
         elif arg == "--out-dir":
-            index += 1
-            if index >= len(argv):
+            position += 1
+            if position >= len(argv):
                 raise ValueError("--out-dir needs a directory after it")
-            out_dir = argv[index]
+            out_dir = argv[position]
         elif arg.startswith("--out-dir="):
-            out_dir = arg[len("--out-dir="):]
-            if not out_dir:
+            out_dir = arg.split("=", 1)[1]
+            if out_dir == "":
                 raise ValueError("--out-dir needs a non-empty directory")
         elif arg in ("-h", "--help"):
             print(__doc__)
             sys.exit(0)
         else:
             raise ValueError("unknown argument: %s" % arg)
-        index += 1
+        position += 1
     return out_dir, verify_only
 
 
-def pick_folder(flag_dir):
-    """Decide where the picture goes: flag, then env var, then /output."""
+def output_folder(flag_dir):
+    """Where the picture goes: the flag, the env var, or /output."""
     if flag_dir:
         return flag_dir
-    env_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
-    if env_dir is not None:
-        if env_dir == "":
+    env_value = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    if env_value is not None:
+        if env_value == "":
             raise ValueError("MAKEFUN_OUTPUT_DIR is set but empty")
-        return env_dir
-    return "/output"
+        return env_value
+    return DEFAULT_FOLDER
 
 
-def run(argv):
+def main(argv):
     try:
-        flag_dir, verify_only = read_flags(argv)
-        path, blob = committed_picture()
-    except (OSError, ValueError) as exc:
-        return fail(str(exc))
+        flag_dir, verify_only = parse_command_line(argv)
+        path, blob = load_bundled_picture()
+    except (OSError, ValueError) as problem:
+        return complain(str(problem))
     digest = hashlib.sha256(blob).hexdigest()
     if verify_only:
-        print("verified %s: %d bytes, sha256=%s"
-              % (path, len(blob), digest))
+        print("verified %s: %d bytes, sha256=%s" % (path, len(blob), digest))
         return 0
     try:
-        folder = pick_folder(flag_dir)
+        folder = output_folder(flag_dir)
         os.makedirs(folder, exist_ok=True)
-        destination = os.path.join(folder, PICTURE)
-        with open(destination, "wb") as handle:
-            handle.write(blob)
-        with open(destination, "rb") as handle:
-            written = handle.read()
-        if written != blob:
-            raise ValueError("wrote %s but the bytes differ" % destination)
-    except (OSError, ValueError) as exc:
-        return fail(str(exc))
-    width, height = read_ihdr(blob)
+        target = os.path.join(folder, FILE_NAME)
+        with open(target, "wb") as stream:
+            stream.write(blob)
+        with open(target, "rb") as stream:
+            if stream.read() != blob:
+                raise ValueError("wrote %s but the bytes differ" % target)
+    except (OSError, ValueError) as problem:
+        return complain(str(problem))
+    width, height = dimensions(blob)
     print("wrote %s: %dx%d, %d bytes, sha256=%s"
-          % (destination, width, height, len(blob), digest))
+          % (target, width, height, len(blob), digest))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(run(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:]))
